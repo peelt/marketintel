@@ -173,7 +173,14 @@ owned name) is the deferred piece above.
 a dashboard summary section; pure valuation in `lib/holdings/valuation.ts`
 (GBp-pence trap, base-currency FX via `lib/holdings/fx.ts` → Twelve Data
 `/exchange_rate`, missing≠zero). Purchase price is display-only, never scored
-(I2). **6a scopes holdings to already-tracked securities** (~900: S&P 500 +
+(I2). **Holdings table wording (4 Dec):** a held name with no verdict is
+"no drop flagged" when it is in the nightly screen (`broad_market` tag,
+`isScreenedByDesk`) and "not screened" otherwise — never "not yet covered",
+which read as "we don't track this stock". Verdicts are dated and retired
+desks' are excluded. The add form asks for "price paid per share" and
+sense-checks it against the latest close (`lib/holdings/purchase-price.ts`:
+pence typed as pounds, or the total paid typed per share); it asks, never
+blocks. **6a scopes holdings to already-tracked securities** (~900: S&P 500 +
 FTSE 350 + curated) — on-demand resolution of untracked tickers would need a
 service-role write on a request path, so it's deferred to a follow-up that
 routes resolution through Inngest.

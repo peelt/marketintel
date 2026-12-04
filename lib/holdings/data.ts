@@ -2,6 +2,8 @@ import { cache } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { fetchAllRows } from "@/lib/supabase/fetch-all";
 import { getErrorMessage } from "@/lib/errors";
+import { agentRegistry } from "@/lib/agents/registry";
+import type { AgentName } from "@/lib/agents/types";
 
 /**
  * How far back to look for a held name's latest verdict. All desks run at
@@ -43,7 +45,18 @@ export interface HoldingBase {
     exchange: string;
     name: string;
     currency: string;
+    /** Universe tags — `broad_market` = in the Reaction desk's nightly screen. */
+    tags: string[] | null;
   } | null;
+}
+
+/**
+ * Is this security in the Reaction desk's nightly screen (S&P 500 + FTSE 350)?
+ * Curated names (e.g. the gold benchmark) are priced so they can be held, but
+ * the desk never screens them — "no verdict" means something different there.
+ */
+export function isScreenedByDesk(tags: string[] | null | undefined): boolean {
+  return (tags ?? []).includes("broad_market");
 }
 
 export interface HeldName {
@@ -61,7 +74,13 @@ export interface HeldName {
   previousClose: number | null;
   priceCurrency: string | null;
   priceAsOf: string | null;
-  // Latest desk verdict for this name (null until a desk has covered it).
+  /** In the desk's nightly screen — see isScreenedByDesk. */
+  inScreen: boolean;
+  /**
+   * Latest verdict from a LIVE desk in the lookback window. Null means no
+   * verdict, NOT "not covered": a screened name with no verdict simply hasn't
+   * fallen far enough to be graded.
+   */
   classification: string | null;
   composite: number | null;
   coverage: number | null;
@@ -106,7 +125,7 @@ export const loadHoldingRows = cache(
     const { data, error } = await supabase
       .from("holdings")
       .select(
-        "id, security_id, quantity, purchase_price, purchase_currency, purchase_date, notes, security:securities(id, ticker, exchange, name, currency)",
+        "id, security_id, quantity, purchase_price, purchase_currency, purchase_date, notes, security:securities(id, ticker, exchange, name, currency, tags)",
       )
       .eq("portfolio_id", portfolioId)
       .order("created_at", { ascending: true })
@@ -223,6 +242,9 @@ export async function loadHeldNames(
   const latestVerdict = new Map<string, HeldVerdictRow>();
   for (const v of verdictData ?? []) {
     if (!v.security_id || !v.report) continue;
+    // Retired desks' verdicts are withdrawn from the product (2026-07 scope
+    // reduction), as in the intel lens — they'd link to a report that 404s.
+    if (agentRegistry.get(v.report.agent_name as AgentName)?.status !== "live") continue;
     const existing = latestVerdict.get(v.security_id);
     if (
       !existing ||
@@ -252,6 +274,7 @@ export async function loadHeldNames(
       previousClose: p?.close ?? null,
       priceCurrency: l?.currency ?? h.security?.currency ?? null,
       priceAsOf: l?.snapshot_date ?? null,
+      inScreen: isScreenedByDesk(h.security?.tags),
       classification: v?.classification ?? null,
       composite: v?.composite_score ?? null,
       coverage: v?.scoring_breakdown?.coverage ?? null,

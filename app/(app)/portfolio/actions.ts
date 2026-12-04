@@ -5,6 +5,7 @@ import { createClient } from "@/lib/supabase/server";
 import { isEntitledEmail } from "@/lib/auth/entitlement";
 import { loadDefaultPortfolio, type PortfolioRow } from "@/lib/holdings/data";
 import { getErrorMessage } from "@/lib/errors";
+import { majorUnit } from "@/lib/holdings/valuation";
 
 /**
  * Portfolio server actions. Every action runs under the user's RLS session
@@ -60,6 +61,52 @@ export interface SecurityHit {
   exchange: string;
   name: string;
   currency: string;
+}
+
+export interface LatestCloseInfo {
+  /** In the MAJOR unit — pounds for a pence-quoted UK name. */
+  close: number;
+  /** ISO currency of `close` after pence → pounds. */
+  currency: string;
+  /** The market quotes this name in pence (LSE "GBp"/"GBX"). */
+  quotedInPence: boolean;
+  date: string;
+}
+
+/**
+ * The latest stored close for one security — the add-holding form shows it
+ * beside the purchase-price field and sense-checks the typed price against it
+ * (lib/holdings/purchase-price.ts). Null when no close is on file.
+ */
+export async function latestCloseFor(
+  securityId: string,
+): Promise<ActionResult<LatestCloseInfo | null>> {
+  try {
+    const { supabase } = await requireUser();
+    const { data, error } = await supabase
+      .from("price_snapshots")
+      .select("snapshot_date, close, currency")
+      .eq("security_id", securityId)
+      .order("snapshot_date", { ascending: false })
+      .limit(1)
+      .maybeSingle<{ snapshot_date: string; close: number | string; currency: string | null }>();
+    if (error) throw error;
+    if (!data) return { ok: true, data: null };
+    const raw = Number(data.close);
+    if (!Number.isFinite(raw) || raw <= 0) return { ok: true, data: null };
+    const m = majorUnit(raw, data.currency);
+    return {
+      ok: true,
+      data: {
+        close: m.price,
+        currency: m.currency,
+        quotedInPence: m.price !== raw,
+        date: data.snapshot_date,
+      },
+    };
+  } catch (err) {
+    return { ok: false, error: getErrorMessage(err) };
+  }
 }
 
 /** Autocomplete over TRACKED securities (ticker or name). Case-insensitive. */

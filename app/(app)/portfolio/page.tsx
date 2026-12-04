@@ -21,6 +21,7 @@ import {
   dayChangeFraction,
   formatMoney,
   formatSignedMoney,
+  formatShortDate,
   formatSignedPercent,
 } from "@/lib/format";
 import { AddHolding, DeleteHoldingButton } from "./portfolio-controls";
@@ -268,22 +269,41 @@ export default async function PortfolioPage() {
                       )}
                       <td className="px-4 py-3">
                         {h.classification ? (
+                          // Dated: a verdict is the call of the edition that
+                          // filed it, and can be weeks old — undated, a
+                          // 25 Nov "proportionate" read as today's view.
                           <Link
                             href={h.verdictReportId ? `/reports/${h.verdictReportId}` : "/reports"}
+                            className="inline-flex flex-wrap items-center gap-x-2 gap-y-1"
                             title={
                               h.classification === "insufficient_data"
                                 ? "The desk saw this name but withheld a classification — not enough data behind the framework this run. Open the report to see exactly what was missing."
-                                : "The desk's latest classification — open the report for the evidence behind it."
+                                : "The desk's classification when it last graded this name — open the edition for the evidence behind it."
                             }
                           >
                             <ClassificationChip classification={h.classification} />
+                            {h.verdictAt && (
+                              <span className="whitespace-nowrap font-mono-cli text-sm text-muted-foreground">
+                                {formatShortDate(h.verdictAt)}
+                              </span>
+                            )}
                           </Link>
+                        ) : h.inScreen ? (
+                          // Screened every night, never graded: it hasn't
+                          // fallen far enough. NOT "not covered" — that read
+                          // as "we don't track this stock".
+                          <span
+                            className="font-mono-cli text-sm text-muted-foreground"
+                            title="In the desk's nightly screen of the S&P 500 and FTSE 350. It gets a verdict only when it falls far enough to clear the drop screen, and it hasn't in the last 120 days."
+                          >
+                            no drop flagged
+                          </span>
                         ) : (
                           <span
                             className="font-mono-cli text-sm text-muted-foreground"
-                            title="The desk has not screened this name yet. Coverage builds automatically as it runs on schedule."
+                            title="Priced for your portfolio, but outside the desk's nightly screen (the S&P 500 and FTSE 350), so it is never graded."
                           >
-                            not yet covered
+                            not screened
                           </span>
                         )}
                       </td>
@@ -296,9 +316,11 @@ export default async function PortfolioPage() {
               </table>
             </div>
             <p className="mt-2 text-sm text-muted-foreground">
-              “Latest verdict” is the most recent desk classification for each
-              name — the intel lens that filters every report to what you hold.
-              A cut-risk flag or overshoot on a name you own will surface here.
+              “Latest verdict” is the desk&apos;s most recent classification of
+              each name, dated by the edition that filed it. The desk screens
+              the S&amp;P 500 and FTSE 350 every night and grades a name only
+              when it falls hard, so &ldquo;no drop flagged&rdquo; means it
+              was screened and hasn&apos;t qualified.
             </p>
           </section>
         )}
