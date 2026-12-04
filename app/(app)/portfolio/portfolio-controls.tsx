@@ -5,9 +5,24 @@ import { useRouter } from "next/navigation";
 import {
   addHolding,
   deleteHolding,
+  latestCloseFor,
   searchSecurities,
+  type LatestCloseInfo,
   type SecurityHit,
 } from "./actions";
+import { formatPrice, formatShortDate } from "@/lib/format";
+import { checkPurchasePrice, type PurchasePriceCheck } from "@/lib/holdings/purchase-price";
+
+/** "£" / "$" for the field label; the ISO code for anything else. */
+function currencySymbol(code: string): string {
+  return { GBP: "£", USD: "$", EUR: "€" }[code.toUpperCase()] ?? code;
+}
+
+/** A close as the market quotes it: "107.00p (£1.07)" for pence, else "$308.88". */
+function quoteLine(l: LatestCloseInfo): string {
+  const major = formatPrice(l.close, l.currency);
+  return l.quotedInPence ? `${(Math.round(l.close * 10000) / 100).toFixed(2)}p (${major})` : major;
+}
 
 /**
  * Client controls for the My Portfolio page: an add flow (search → quantity →
@@ -26,6 +41,11 @@ export function AddHolding() {
   const [date, setDate] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [justAdded, setJustAdded] = useState<string | null>(null);
+  // The latest close for the picked name: shown beside the price field and
+  // used to sense-check the typed price before it's saved.
+  const [latest, setLatest] = useState<LatestCloseInfo | null>(null);
+  /** A price that needs a second look, held until the reader decides. */
+  const [priceCheck, setPriceCheck] = useState<PurchasePriceCheck | null>(null);
   const [searching, startSearch] = useTransition();
   const [saving, startSave] = useTransition();
 
@@ -51,9 +71,23 @@ export function AddHolding() {
     setDate("");
     setError(null);
     setJustAdded(keepMessage);
+    setLatest(null);
+    setPriceCheck(null);
   }
 
-  function submit() {
+  function pick(h: SecurityHit) {
+    setSelected(h);
+    setHits([]);
+    setJustAdded(null);
+    setLatest(null);
+    setPriceCheck(null);
+    // Fail-soft: without a close the form still works, just unchecked.
+    void latestCloseFor(h.id).then((res) => {
+      if (res.ok) setLatest(res.data ?? null);
+    });
+  }
+
+  function submit(confirmed = false) {
     setError(null);
     if (!selected) {
       setError("Pick a security first.");
@@ -64,11 +98,25 @@ export function AddHolding() {
       setError("Enter a quantity greater than zero.");
       return;
     }
-    const parsedPrice = price.trim() === "" ? null : Number(price);
+    const parsedPrice = price.trim() === "" ? null : Number(price.replace(/[£$€,\s]/g, ""));
     if (parsedPrice != null && (!Number.isFinite(parsedPrice) || parsedPrice < 0)) {
-      setError("Purchase price must be a positive number, or left blank.");
+      setError("Price paid per share must be a positive number, or left blank.");
       return;
     }
+    // A price far from today's is usually pence typed as pounds, or the total
+    // paid typed as the price per share. Ask once; never block.
+    if (parsedPrice != null && !confirmed) {
+      const check = checkPurchasePrice(parsedPrice, {
+        latestClose: latest && latest.currency === selected.currency.toUpperCase() ? latest.close : null,
+        quantity: qty,
+        currency: selected.currency,
+      });
+      if (check.kind !== "ok") {
+        setPriceCheck(check);
+        return;
+      }
+    }
+    setPriceCheck(null);
     startSave(async () => {
       const res = await addHolding({
         securityId: selected.id,
@@ -122,11 +170,7 @@ export function AddHolding() {
                 <li key={h.id}>
                   <button
                     type="button"
-                    onClick={() => {
-                      setSelected(h);
-                      setHits([]);
-                      setJustAdded(null);
-                    }}
+                    onClick={() => pick(h)}
                     className="flex w-full items-baseline justify-between px-3 py-2 text-left hover:bg-il-tint"
                   >
                     <span>
@@ -159,7 +203,11 @@ export function AddHolding() {
             </span>
             <button
               type="button"
-              onClick={() => setSelected(null)}
+              onClick={() => {
+                setSelected(null);
+                setLatest(null);
+                setPriceCheck(null);
+              }}
               className="font-mono-cli text-sm text-muted-foreground hover:text-il-orange"
             >
               change
@@ -181,17 +229,34 @@ export function AddHolding() {
               />
             </div>
             <div>
+              {/* Per share, in pounds/dollars: "purchase price (GBP)" left it
+                  open whether to type the total paid or pence, and both slips
+                  recorded a cost basis tens of times too high. */}
               <label htmlFor="price" className="label-cli">
-                purchase price ({selected.currency}) — optional
+                price paid per share ({currencySymbol(selected.currency)}) — optional
               </label>
               <input
                 id="price"
                 value={price}
-                onChange={(e) => setPrice(e.target.value)}
+                onChange={(e) => {
+                  setPrice(e.target.value);
+                  setPriceCheck(null);
+                }}
                 inputMode="decimal"
-                placeholder="leave blank if unknown"
+                placeholder={
+                  latest
+                    ? `e.g. ${latest.close.toFixed(2)}`
+                    : "leave blank if unknown"
+                }
+                aria-describedby="price-hint"
                 className="input-cli"
               />
+              <p id="price-hint" className="mt-1 text-sm text-muted-foreground">
+                {latest
+                  ? `latest close ${quoteLine(latest)}, ${formatShortDate(latest.date)}`
+                  : "used for your P/L only"}
+                {latest?.quotedInPence ? " — enter pounds, not pence" : ""}
+              </p>
             </div>
             <div>
               <label htmlFor="date" className="label-cli">
@@ -207,10 +272,24 @@ export function AddHolding() {
             </div>
           </div>
 
+          {priceCheck && priceCheck.kind !== "ok" && latest && (
+            <PriceCheckNote
+              check={priceCheck}
+              entered={Number(price.replace(/[£$€,\s]/g, ""))}
+              latest={latest}
+              onUse={(v) => {
+                setPrice(v.toFixed(2));
+                setPriceCheck(null);
+              }}
+              onConfirm={() => submit(true)}
+              saving={saving}
+            />
+          )}
+
           <div className="mt-4 flex items-center gap-3">
             <button
               type="button"
-              onClick={submit}
+              onClick={() => submit()}
               disabled={saving}
               className="btn-cli btn-cli-sm"
             >
@@ -240,6 +319,69 @@ export function AddHolding() {
           ~ {justAdded} Add another above, or scroll down to see it valued.
         </p>
       )}
+    </div>
+  );
+}
+
+/**
+ * The second look a far-off price gets: what was typed, what it implies, and
+ * — when pence or a total explains it — the likely intended figure, one click
+ * away. "Save anyway" stays: shares do fall 90%.
+ */
+function PriceCheckNote({
+  check,
+  entered,
+  latest,
+  onUse,
+  onConfirm,
+  saving,
+}: {
+  check: Exclude<PurchasePriceCheck, { kind: "ok" }>;
+  entered: number;
+  latest: LatestCloseInfo;
+  onUse: (v: number) => void;
+  onConfirm: () => void;
+  saving: boolean;
+}) {
+  const money = (v: number) => formatPrice(v, latest.currency);
+  const implied = (entered: number) => {
+    const r = latest.close / entered - 1;
+    return `${r > 0 ? "+" : "−"}${Math.abs(r * 100).toFixed(0)}%`;
+  };
+  return (
+    <div
+      role="alert"
+      className="mt-4 rounded border-l-2 bg-il-tint px-3 py-2 text-sm leading-relaxed"
+      style={{ borderColor: "#F6881C" }}
+    >
+      <p className="text-il-navy">
+        {money(entered)} a share is{" "}
+        {check.ratio >= 1
+          ? `${check.ratio.toFixed(check.ratio < 10 ? 1 : 0)}× the latest close`
+          : `1/${(1 / check.ratio).toFixed(0)} of the latest close`}{" "}
+        ({money(latest.close)}), so your P/L would show {implied(entered)}.
+        {check.kind === "pence" && " Was it typed in pence?"}
+        {check.kind === "total" && " Was that the total you paid?"}
+      </p>
+      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 font-mono-cli">
+        {check.kind !== "far" && (
+          <button
+            type="button"
+            onClick={() => onUse(check.suggested)}
+            className="text-il-accent hover:text-il-orange"
+          >
+            use {money(check.suggested)} a share
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={onConfirm}
+          disabled={saving}
+          className="text-muted-foreground hover:text-il-orange"
+        >
+          {saving ? "adding…" : `save ${money(entered)} anyway`}
+        </button>
+      </div>
     </div>
   );
 }
